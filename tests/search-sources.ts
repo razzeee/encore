@@ -29,7 +29,9 @@ async function waitFor(fn: () => Promise<boolean>, what: string, timeoutMs = 150
 }
 
 const setEnabled = (on: boolean) =>
-  tools.evalJs(`return await window.__TAURI_INTERNALS__.invoke("plugins_set_enabled", { id: "fake-source", on: ${on} });`);
+  tools.evalJs(
+    `return await window.__TAURI_INTERNALS__.invoke("plugins_set_enabled", { id: "fake-source", on: ${on} });`
+  );
 const readySources = async () =>
   ((await tools.evalJs(`return await window.__TAURI_INTERNALS__.invoke("store_sources");`)) as { id: string }[]).map(
     (s) => s.id
