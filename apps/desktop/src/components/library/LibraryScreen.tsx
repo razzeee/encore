@@ -679,24 +679,6 @@ export function LibraryScreen({ frame, active }: { frame?: ScreenSlots; active?:
   // first page comes once the query rests 250 ms; a new query drops pages still on their way.
   const [sourcesReady, setSourcesReady] = useState(false);
   const sourcesReadyRef = useRef(false);
-  useEffect(() => {
-    let gone = false;
-    let unlisten: (() => void) | undefined;
-    const set = (n: number) => {
-      sourcesReadyRef.current = n > 0;
-      setSourcesReady(n > 0);
-    };
-    storeSources()
-      .then((list) => !gone && set(list.length))
-      .catch(() => {});
-    listenStoreSourcesChanged((e) => set(e.sources.length))
-      .then((fn) => (gone ? fn() : (unlisten = fn)))
-      .catch(() => {});
-    return () => {
-      gone = true;
-      unlisten?.();
-    };
-  }, []);
   const [sourceResults, setSourceResults] = useState<StoreSong[]>([]);
   const [sourcesLoading, setSourcesLoading] = useState(false);
   const [sourcesMore, setSourcesMore] = useState(false);
@@ -766,10 +748,10 @@ export function LibraryScreen({ frame, active }: { frame?: ScreenSlots; active?:
     []
   );
 
-  const handleSearch = useCallback(
+  // The sources' part starts over for this query: pages still on their way are dropped, and the first page comes
+  // once the query rests.
+  const startSources = useCallback(
     (query: string) => {
-      const seq = ++searchSeq.current;
-      // The sources' part starts over.
       const sseq = ++srcSeq.current;
       if (srcTimer.current !== null) window.clearTimeout(srcTimer.current);
       srcTimer.current = null;
@@ -779,15 +761,7 @@ export function LibraryScreen({ frame, active }: { frame?: ScreenSlots; active?:
       srcBusy.current = false;
       setSourceResults([]);
       setSourcesMore(false);
-      if (!query) {
-        setSearchResults([]);
-        setSourcesLoading(false);
-        return;
-      }
-      queryLibrary({ shelf: 'all', sort: 'relevance', text: query, offset: 0, limit: 500 })
-        .then((res) => seq === searchSeq.current && setSearchResults(res.songs || []))
-        .catch(() => seq === searchSeq.current && setSearchResults([]));
-      if (!sourcesReadyRef.current) {
+      if (!query || !sourcesReadyRef.current) {
         setSourcesLoading(false);
         return;
       }
@@ -801,6 +775,53 @@ export function LibraryScreen({ frame, active }: { frame?: ScreenSlots; active?:
     },
     [fetchSources]
   );
+  const handleSearch = useCallback(
+    (query: string) => {
+      const seq = ++searchSeq.current;
+      startSources(query);
+      if (!query) {
+        setSearchResults([]);
+        return;
+      }
+      queryLibrary({ shelf: 'all', sort: 'relevance', text: query, offset: 0, limit: 500 })
+        .then((res) => seq === searchSeq.current && setSearchResults(res.songs || []))
+        .catch(() => seq === searchSeq.current && setSearchResults([]));
+    },
+    [startSources]
+  );
+  // Which sources are ready. A source drops out while its process starts: on the app's start, and again whenever
+  // it comes back from its idle stop, which the search itself triggers. A query asked meanwhile skipped it, so when
+  // a source comes up while a query shows, the sources' part asks again. The listener goes first, and
+  // the first answer counts only if no change came before it, so neither can leave a stale list behind.
+  const readySourceIds = useRef(new Set<string>());
+  useEffect(() => {
+    let gone = false;
+    let changed = false;
+    let unlisten: (() => void) | undefined;
+    const set = (ids: string[]) => {
+      const added = ids.some((id) => !readySourceIds.current.has(id));
+      readySourceIds.current = new Set(ids);
+      sourcesReadyRef.current = ids.length > 0;
+      setSourcesReady(ids.length > 0);
+      if (added && srcQuery.current) startSources(srcQuery.current);
+    };
+    listenStoreSourcesChanged((e) => {
+      changed = true;
+      set(e.sources.map((s) => s.id));
+    })
+      .then((fn) => {
+        if (gone) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {})
+      .then(() => storeSources())
+      .then((list) => !gone && !changed && set(list.map((s) => s.id)))
+      .catch(() => {});
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, [startSources]);
   // Source covers come after the search page, as the source fetches them: keep each one and put it on its row.
   useEffect(() => {
     let gone = false;
